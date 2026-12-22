@@ -1,9 +1,13 @@
+import cors from 'cors';
 import express from 'express';
+import helmet from 'helmet';
 import swaggerUi from 'swagger-ui-express';
 import { checkDatabaseHealth } from './db/pool.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { authRouter } from './modules/auth/auth.routes.js';
 import { evalRouter } from './modules/eval/eval.routes.js';
+import { ordersRouter } from './modules/orders/orders.routes.js';
+import { paymentsRouter } from './modules/payments/payments.routes.js';
 import { openApiDocument } from './openapi.js';
 import { checkRedisHealth } from './redis/client.js';
 
@@ -11,6 +15,12 @@ export function createApp(): express.Express {
   const app = express();
 
   app.disable('x-powered-by');
+  app.use(helmet({ contentSecurityPolicy: false }));
+  app.use(cors());
+
+  // Mount payment webhook before express.json() so HMAC verification uses exact raw bytes.
+  app.use('/api/payments', paymentsRouter);
+
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/health', async (_req, res) => {
@@ -34,6 +44,7 @@ export function createApp(): express.Express {
   });
 
   app.use('/api/auth', authRouter);
+  app.use('/api/orders', ordersRouter);
   app.use('/api/eval', evalRouter);
 
   app.get('/docs.json', (_req, res) => {

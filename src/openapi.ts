@@ -14,6 +14,8 @@ export const openApiDocument = {
   tags: [
     { name: 'System', description: 'Health and service diagnostics' },
     { name: 'Auth', description: 'Registration, login, and identity endpoints' },
+    { name: 'Orders', description: 'Order lifecycle state machine and idempotent creation' },
+    { name: 'Payments', description: 'Signed payment webhooks with replay protection' },
     { name: 'Eval', description: 'Automated evaluation hooks (guarded by ENABLE_EVAL_HOOKS)' },
   ],
   components: {
@@ -29,6 +31,171 @@ export const openApiDocument = {
       UserRole: {
         type: 'string',
         enum: ['customer', 'restaurant', 'rider', 'admin'],
+      },
+      OrderStatus: {
+        type: 'string',
+        enum: ['PLACED', 'ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED', 'CANCELLED'],
+      },
+      PaymentStatus: {
+        type: 'string',
+        enum: ['PENDING', 'PAID', 'FAILED'],
+      },
+      OrderItemInput: {
+        type: 'object',
+        properties: {
+          item_id: { type: 'string' },
+          name: { type: 'string' },
+          quantity: { type: 'integer', minimum: 1 },
+          qty: { type: 'integer', minimum: 1 },
+          unit_price: { type: 'number', minimum: 0 },
+          price: { type: 'number', minimum: 0 },
+        },
+      },
+      CreateOrderRequest: {
+        type: 'object',
+        required: ['restaurant_id'],
+        properties: {
+          restaurant_id: { type: 'string', format: 'uuid' },
+          items: {
+            type: 'array',
+            items: { $ref: '#/components/schemas/OrderItemInput' },
+          },
+          total: {
+            type: 'number',
+            exclusiveMinimum: 0,
+            description: 'Optional when items include unit_price/price; computed deterministically if omitted.',
+          },
+          dropoff: {
+            type: 'object',
+            required: ['lat', 'lng'],
+            properties: {
+              lat: { type: 'number', minimum: -90, maximum: 90 },
+              lng: { type: 'number', minimum: -180, maximum: 180 },
+            },
+          },
+          dropoff_lat: { type: 'number', minimum: -90, maximum: 90 },
+          dropoff_lng: { type: 'number', minimum: -180, maximum: 180 },
+        },
+      },
+      OrderEvent: {
+        type: 'object',
+        required: ['id', 'order_id', 'from_status', 'to_status', 'actor_id', 'actor_role', 'metadata', 'created_at'],
+        properties: {
+          id: { type: 'integer' },
+          order_id: { type: 'string', format: 'uuid' },
+          from_status: { type: 'string', nullable: true },
+          to_status: { type: 'string' },
+          actor_id: { type: 'string', format: 'uuid', nullable: true },
+          actor_role: { type: 'string', nullable: true },
+          metadata: { type: 'object' },
+          created_at: { type: 'string', format: 'date-time' },
+        },
+      },
+      Order: {
+        type: 'object',
+        required: [
+          'id',
+          'customer_id',
+          'restaurant_id',
+          'rider_id',
+          'status',
+          'payment_status',
+          'total',
+          'items',
+          'pickup_lat',
+          'pickup_lng',
+          'dropoff_lat',
+          'dropoff_lng',
+          'created_at',
+          'updated_at',
+          'ready_at',
+          'accepted_at',
+          'picked_up_at',
+          'delivered_at',
+        ],
+        properties: {
+          id: { type: 'string', format: 'uuid' },
+          customer_id: { type: 'string', format: 'uuid' },
+          restaurant_id: { type: 'string', format: 'uuid' },
+          rider_id: { type: 'string', format: 'uuid', nullable: true },
+          status: { $ref: '#/components/schemas/OrderStatus' },
+          payment_status: { $ref: '#/components/schemas/PaymentStatus' },
+          total: { type: 'number' },
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                item_id: { type: 'string' },
+                name: { type: 'string' },
+                quantity: { type: 'integer' },
+                unit_price: { type: 'number' },
+              },
+            },
+          },
+          pickup_lat: { type: 'number' },
+          pickup_lng: { type: 'number' },
+          dropoff_lat: { type: 'number' },
+          dropoff_lng: { type: 'number' },
+          created_at: { type: 'string', format: 'date-time' },
+          updated_at: { type: 'string', format: 'date-time' },
+          ready_at: { type: 'string', format: 'date-time', nullable: true },
+          accepted_at: { type: 'string', format: 'date-time', nullable: true },
+          picked_up_at: { type: 'string', format: 'date-time', nullable: true },
+          delivered_at: { type: 'string', format: 'date-time', nullable: true },
+        },
+      },
+      OrderDetail: {
+        allOf: [
+          { $ref: '#/components/schemas/Order' },
+          {
+            type: 'object',
+            required: ['events'],
+            properties: {
+              events: {
+                type: 'array',
+                items: { $ref: '#/components/schemas/OrderEvent' },
+              },
+            },
+          },
+        ],
+      },
+      UpdateOrderStatusRequest: {
+        type: 'object',
+        required: ['status'],
+        properties: {
+          status: {
+            type: 'string',
+            enum: ['ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED', 'CANCELLED'],
+          },
+        },
+      },
+      PaymentWebhookRequest: {
+        type: 'object',
+        required: ['id', 'type', 'data'],
+        properties: {
+          id: { type: 'string', minLength: 1, description: 'Unique webhook event identifier for idempotency.' },
+          type: { type: 'string', example: 'payment.succeeded' },
+          data: {
+            type: 'object',
+            required: ['order_id', 'amount'],
+            properties: {
+              order_id: { type: 'string', format: 'uuid' },
+              amount: { type: 'number', exclusiveMinimum: 0 },
+            },
+          },
+        },
+      },
+      PaymentWebhookResponse: {
+        type: 'object',
+        required: ['received', 'duplicate', 'event_id'],
+        properties: {
+          received: { type: 'boolean', enum: [true] },
+          duplicate: { type: 'boolean' },
+          event_id: { type: 'string' },
+          order_id: { type: 'string', format: 'uuid' },
+          payment_status: { $ref: '#/components/schemas/PaymentStatus' },
+        },
       },
       ErrorResponse: {
         type: 'object',
@@ -307,6 +474,272 @@ export const openApiDocument = {
           },
           '401': {
             description: 'Missing, invalid, or expired bearer token.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+        },
+      },
+    },
+    '/api/orders': {
+      post: {
+        tags: ['Orders'],
+        summary: 'Create a new order (idempotent when Idempotency-Key header is provided)',
+        security: [{ BearerAuth: [] }],
+        parameters: [
+          {
+            in: 'header',
+            name: 'Idempotency-Key',
+            required: false,
+            schema: { type: 'string', maxLength: 255 },
+            description: 'Optional key for safely retrying order creation.',
+          },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/CreateOrderRequest' },
+            },
+          },
+        },
+        responses: {
+          '201': {
+            description: 'Order created (or replayed from matching Idempotency-Key).',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/Order' },
+              },
+            },
+          },
+          '400': {
+            description: 'Validation error.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '401': {
+            description: 'Missing or invalid token.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '403': {
+            description: 'Only customer or admin may place orders.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '404': {
+            description: 'Restaurant not found.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '409': {
+            description: 'Idempotency-Key reused with a different payload or user (IDEMPOTENCY_CONFLICT).',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+        },
+      },
+    },
+    '/api/orders/{id}': {
+      get: {
+        tags: ['Orders'],
+        summary: 'Fetch an order with its ordered status event timeline',
+        security: [{ BearerAuth: [] }],
+        parameters: [
+          {
+            in: 'path',
+            name: 'id',
+            required: true,
+            schema: { type: 'string', format: 'uuid' },
+          },
+        ],
+        responses: {
+          '200': {
+            description: 'Order details with events.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/OrderDetail' },
+              },
+            },
+          },
+          '400': {
+            description: 'Invalid order UUID.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '401': {
+            description: 'Missing or invalid token.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '403': {
+            description: 'Caller does not own or serve this order.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '404': {
+            description: 'Order not found.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+        },
+      },
+    },
+    '/api/orders/{id}/status': {
+      post: {
+        tags: ['Orders'],
+        summary: 'Transition an order status using strict role-gated state machine rules',
+        security: [{ BearerAuth: [] }],
+        parameters: [
+          {
+            in: 'path',
+            name: 'id',
+            required: true,
+            schema: { type: 'string', format: 'uuid' },
+          },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/UpdateOrderStatusRequest' },
+            },
+          },
+        },
+        responses: {
+          '200': {
+            description: 'Order status updated.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/Order' },
+              },
+            },
+          },
+          '400': {
+            description: 'Validation error.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '401': {
+            description: 'Missing or invalid token.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '403': {
+            description: 'Caller role or ownership is not allowed for this transition.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '404': {
+            description: 'Order not found.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '409': {
+            description: 'Illegal transition, unpaid order (PAYMENT_REQUIRED), or unassigned rider (RIDER_NOT_ASSIGNED).',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+        },
+      },
+    },
+    '/api/payments/webhook': {
+      post: {
+        tags: ['Payments'],
+        summary: 'Receive signed payment provider webhook events',
+        description:
+          'Verifies HMAC-SHA256 over `${t}.${rawBodyUtf8}` using `WEBHOOK_SECRET` against `X-Signature: t=<unix seconds>,v1=<hex>` with a 300-second replay window.',
+        parameters: [
+          {
+            in: 'header',
+            name: 'X-Signature',
+            required: true,
+            schema: {
+              type: 'string',
+              example: 't=1700000000,v1=0123456789abcdef...',
+            },
+            description: 'Format: t=<unix seconds>,v1=<64-char hex HMAC-SHA256 signature>.',
+          },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/PaymentWebhookRequest' },
+            },
+          },
+        },
+        responses: {
+          '200': {
+            description: 'Webhook accepted (or duplicate event_id safely ignored).',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/PaymentWebhookResponse' },
+              },
+            },
+          },
+          '400': {
+            description: 'Malformed JSON (INVALID_JSON) or payload validation error.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '401': {
+            description: 'Missing/invalid signature (INVALID_WEBHOOK_SIGNATURE) or expired timestamp (WEBHOOK_TIMESTAMP_EXPIRED).',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '404': {
+            description: 'Target order not found (transaction rolled back).',
             content: {
               'application/json': {
                 schema: { $ref: '#/components/schemas/ErrorResponse' },
