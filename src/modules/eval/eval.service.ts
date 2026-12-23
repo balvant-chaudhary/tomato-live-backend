@@ -3,11 +3,20 @@ import bcrypt from 'bcryptjs';
 import { env } from '../../config/env.js';
 import { withTransaction } from '../../db/pool.js';
 import { signAccessToken } from '../../middleware/auth.js';
-import { getRedisClient } from '../../redis/client.js';
+import {
+  assertPipelineSucceeded,
+  getConnectedRedisClient,
+  RIDERS_GEO_KEY,
+  RIDER_EXISTS_TTL_SECONDS,
+  RIDER_LOCATION_TTL_SECONDS,
+  RIDER_ONLINE_TTL_SECONDS,
+  riderExistsKey,
+  riderLocationKey,
+  riderOnlineKey,
+} from '../riders/riders.geo.js';
 import type { EvalActorsInput } from './eval.schemas.js';
 
 const EARTH_KM_PER_DEGREE_LAT = 111.32;
-const RIDER_ONLINE_TTL_SECONDS = 60;
 
 export interface EvalRiderResult {
   id: string;
@@ -79,25 +88,24 @@ async function seedRidersInRedis(riders: readonly PendingRider[]): Promise<void>
     return;
   }
 
-  const client = getRedisClient();
-  if (client.status === 'wait') {
-    await client.connect();
-  }
+  const client = await getConnectedRedisClient();
+  const ts = String(Date.now());
 
   const pipeline = client.pipeline();
   for (const rider of riders) {
-    pipeline.geoadd('riders:geo', rider.lng, rider.lat, rider.id);
-    pipeline.set(`rider:online:${rider.id}`, '1', 'EX', RIDER_ONLINE_TTL_SECONDS);
+    pipeline.geoadd(RIDERS_GEO_KEY, rider.lng, rider.lat, rider.id);
+    pipeline.set(riderOnlineKey(rider.id), '1', 'EX', RIDER_ONLINE_TTL_SECONDS);
+    pipeline.set(riderExistsKey(rider.id), '1', 'EX', RIDER_EXISTS_TTL_SECONDS);
+    pipeline.hset(riderLocationKey(rider.id), {
+      lat: String(rider.lat),
+      lng: String(rider.lng),
+      ts,
+    });
+    pipeline.expire(riderLocationKey(rider.id), RIDER_LOCATION_TTL_SECONDS);
   }
 
   const results = await pipeline.exec();
-  if (results) {
-    for (const [err] of results) {
-      if (err) {
-        throw err;
-      }
-    }
-  }
+  assertPipelineSucceeded(results);
 }
 
 export async function createEvalActors(input: EvalActorsInput): Promise<EvalActorsResponse> {

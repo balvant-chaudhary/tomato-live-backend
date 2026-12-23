@@ -15,6 +15,7 @@ export const openApiDocument = {
     { name: 'System', description: 'Health and service diagnostics' },
     { name: 'Auth', description: 'Registration, login, and identity endpoints' },
     { name: 'Orders', description: 'Order lifecycle state machine and idempotent creation' },
+    { name: 'Riders', description: 'High-frequency rider location ingestion and online presence' },
     { name: 'Payments', description: 'Signed payment webhooks with replay protection' },
     { name: 'Eval', description: 'Automated evaluation hooks (guarded by ENABLE_EVAL_HOOKS)' },
   ],
@@ -167,6 +168,45 @@ export const openApiDocument = {
           status: {
             type: 'string',
             enum: ['ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED', 'CANCELLED'],
+          },
+        },
+      },
+      RiderLocationRequest: {
+        type: 'object',
+        required: ['lat', 'lng'],
+        properties: {
+          lat: { type: 'number', minimum: -90, maximum: 90 },
+          lng: { type: 'number', minimum: -180, maximum: 180 },
+          heading: { type: 'number', minimum: 0, maximum: 360 },
+          speed_kmh: { type: 'number', minimum: 0, maximum: 200 },
+        },
+      },
+      RiderLocationResponse: {
+        type: 'object',
+        required: ['rider_id', 'lat', 'lng', 'online_ttl_seconds', 'timestamp'],
+        properties: {
+          rider_id: { type: 'string', format: 'uuid' },
+          lat: { type: 'number' },
+          lng: { type: 'number' },
+          online_ttl_seconds: { type: 'integer', example: 60 },
+          timestamp: { type: 'string', format: 'date-time' },
+        },
+      },
+      RiderOffersResponse: {
+        type: 'object',
+        required: ['offers'],
+        properties: {
+          offers: {
+            type: 'array',
+            items: {
+              type: 'object',
+              required: ['offer_id', 'order_id', 'expires_at'],
+              properties: {
+                offer_id: { type: 'string', format: 'uuid' },
+                order_id: { type: 'string', format: 'uuid' },
+                expires_at: { type: 'string', format: 'date-time' },
+              },
+            },
           },
         },
       },
@@ -678,6 +718,120 @@ export const openApiDocument = {
           },
           '409': {
             description: 'Illegal transition, unpaid order (PAYMENT_REQUIRED), or unassigned rider (RIDER_NOT_ASSIGNED).',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+        },
+      },
+    },
+    '/api/riders/{id}/location': {
+      post: {
+        tags: ['Riders'],
+        summary: 'Ingest rider GPS ping, refresh 60s online heartbeat, and throttle DB checkpoints',
+        security: [{ BearerAuth: [] }],
+        parameters: [
+          {
+            in: 'path',
+            name: 'id',
+            required: true,
+            schema: { type: 'string', format: 'uuid' },
+          },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/RiderLocationRequest' },
+            },
+          },
+        },
+        responses: {
+          '200': {
+            description: 'Location recorded in Redis GEO and live hash.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/RiderLocationResponse' },
+              },
+            },
+          },
+          '400': {
+            description: 'Invalid rider UUID or coordinate bounds.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '401': {
+            description: 'Missing or invalid token.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '403': {
+            description: 'Only the owning rider or an admin may update location.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '404': {
+            description: 'Rider not found (RIDER_NOT_FOUND).',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+        },
+      },
+    },
+    '/api/riders/{id}/offers': {
+      get: {
+        tags: ['Riders'],
+        summary: 'List active non-expired pending dispatch offers for a rider',
+        security: [{ BearerAuth: [] }],
+        parameters: [
+          {
+            in: 'path',
+            name: 'id',
+            required: true,
+            schema: { type: 'string', format: 'uuid' },
+          },
+        ],
+        responses: {
+          '200': {
+            description: 'Active pending dispatch offers.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/RiderOffersResponse' },
+              },
+            },
+          },
+          '400': {
+            description: 'Invalid rider UUID.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '401': {
+            description: 'Missing or invalid token.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '403': {
+            description: 'Only the owning rider or an admin may view offers.',
             content: {
               'application/json': {
                 schema: { $ref: '#/components/schemas/ErrorResponse' },

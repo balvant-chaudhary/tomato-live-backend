@@ -6,6 +6,8 @@ const {
   mockClientQuery,
   mockPipelineGeoAdd,
   mockPipelineSet,
+  mockPipelineHset,
+  mockPipelineExpire,
   mockPipelineExec,
   mockConnect,
   mockEnv,
@@ -13,6 +15,8 @@ const {
   mockClientQuery: vi.fn(),
   mockPipelineGeoAdd: vi.fn(),
   mockPipelineSet: vi.fn(),
+  mockPipelineHset: vi.fn(),
+  mockPipelineExpire: vi.fn(),
   mockPipelineExec: vi.fn(),
   mockConnect: vi.fn(),
   mockEnv: {
@@ -51,6 +55,8 @@ vi.mock('../src/redis/client.js', async (importOriginal) => {
       pipeline: () => ({
         geoadd: mockPipelineGeoAdd,
         set: mockPipelineSet,
+        hset: mockPipelineHset,
+        expire: mockPipelineExpire,
         exec: mockPipelineExec,
       }),
     }),
@@ -66,6 +72,8 @@ describe('POST /api/eval/actors', () => {
     mockClientQuery.mockReset();
     mockPipelineGeoAdd.mockReset();
     mockPipelineSet.mockReset();
+    mockPipelineHset.mockReset();
+    mockPipelineExpire.mockReset();
     mockPipelineExec.mockReset();
     mockConnect.mockReset();
     mockClientQuery.mockResolvedValue({ rows: [] });
@@ -176,7 +184,9 @@ describe('POST /api/eval/actors', () => {
     expect(res.status).toBe(201);
     expect(mockConnect).toHaveBeenCalledTimes(1);
     expect(mockPipelineGeoAdd).toHaveBeenCalledTimes(2);
-    expect(mockPipelineSet).toHaveBeenCalledTimes(2);
+    expect(mockPipelineSet).toHaveBeenCalledTimes(4);
+    expect(mockPipelineHset).toHaveBeenCalledTimes(2);
+    expect(mockPipelineExpire).toHaveBeenCalledTimes(2);
     expect(mockPipelineExec).toHaveBeenCalledTimes(1);
 
     for (const rider of res.body.riders) {
@@ -188,6 +198,16 @@ describe('POST /api/eval/actors', () => {
         rider.id,
       );
       expect(mockPipelineSet).toHaveBeenCalledWith(`rider:online:${rider.id}`, '1', 'EX', 60);
+      expect(mockPipelineSet).toHaveBeenCalledWith(`rider:exists:${rider.id}`, '1', 'EX', 300);
+      expect(mockPipelineHset).toHaveBeenCalledWith(
+        `rider:loc:${rider.id}`,
+        expect.objectContaining({
+          lat: expect.any(String),
+          lng: expect.any(String),
+          ts: expect.any(String),
+        }),
+      );
+      expect(mockPipelineExpire).toHaveBeenCalledWith(`rider:loc:${rider.id}`, 300);
     }
   });
 });

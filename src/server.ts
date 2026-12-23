@@ -1,9 +1,18 @@
 import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { closePool } from './db/pool.js';
+import {
+  closeDispatchQueueAndWorker,
+  startDispatchWorker,
+} from './modules/dispatch/dispatch.queue.js';
 import { closeRedisClients } from './redis/client.js';
 
 const app = createApp();
+
+if (env.REDIS_URL && env.NODE_ENV !== 'test') {
+  startDispatchWorker();
+  console.log('[server] BullMQ dispatch worker started (concurrency: 10)');
+}
 
 const server = app.listen(env.PORT, () => {
   console.log(`[server] Tomato Live backend listening on port ${env.PORT} (${env.NODE_ENV})`);
@@ -26,6 +35,8 @@ async function shutdown(signal: string): Promise<void> {
     });
   });
 
+  // Close BullMQ worker & queue before shutting down Redis/Postgres pools.
+  await closeDispatchQueueAndWorker();
   await Promise.allSettled([closePool(), closeRedisClients()]);
   process.exit(0);
 }
