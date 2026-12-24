@@ -10,6 +10,7 @@ export const DEFAULT_OFFER_EXPIRY_DELAY_MS = 30_000;
 export interface DispatchOrderJobData {
   orderId: string;
   attempt: number;
+  cascadeKey?: string;
 }
 
 export interface ExpireOfferJobData {
@@ -19,8 +20,12 @@ export interface ExpireOfferJobData {
 
 export type DispatchJobData = DispatchOrderJobData | ExpireOfferJobData;
 
-export function dispatchOrderJobId(orderId: string, attempt: number): string {
-  return `dispatch-${orderId}-attempt-${attempt}`;
+export function dispatchOrderJobId(
+  orderId: string,
+  attempt: number,
+  cascadeKey = 'init',
+): string {
+  return `dispatch-${orderId}-${cascadeKey}-attempt-${attempt}`;
 }
 
 export function expireOfferJobId(offerId: string): string {
@@ -90,13 +95,15 @@ export async function enqueueDispatchOrder(
   orderId: string,
   attempt = 1,
   delayMs = 0,
+  cascadeKey = 'init',
 ): Promise<void> {
+  const resolvedCascadeKey = cascadeKey || 'init';
   const queue = getDispatchQueue();
   await queue.add(
     DISPATCH_ORDER_JOB,
-    { orderId, attempt },
+    { orderId, attempt, cascadeKey: resolvedCascadeKey },
     {
-      jobId: dispatchOrderJobId(orderId, attempt),
+      jobId: dispatchOrderJobId(orderId, attempt, resolvedCascadeKey),
       ...(delayMs > 0 ? { delay: delayMs } : {}),
     },
   );
@@ -119,6 +126,10 @@ export async function enqueueExpireOffer(
 }
 
 export async function cancelExpireOfferJob(offerId: string): Promise<void> {
+  if (!env.REDIS_URL) {
+    return;
+  }
+
   const queue = getDispatchQueue();
   const job = await queue.getJob(expireOfferJobId(offerId));
   if (!job) {
@@ -135,7 +146,7 @@ export async function cancelExpireOfferJob(offerId: string): Promise<void> {
 async function handleDispatchJob(job: Job<DispatchJobData, void, string>): Promise<void> {
   if (job.name === DISPATCH_ORDER_JOB) {
     const data = job.data as DispatchOrderJobData;
-    await processDispatchOrder(data.orderId, data.attempt);
+    await processDispatchOrder(data.orderId, data.attempt, data.cascadeKey);
     return;
   }
 

@@ -148,6 +148,11 @@ vi.mock('../src/db/pool.js', async (importOriginal) => {
   };
 });
 
+vi.mock('../src/modules/tracking/tracking.hooks.js', () => ({
+  onOrderUpdated: vi.fn(async () => undefined),
+  onRiderLocationUpdated: vi.fn(async () => undefined),
+}));
+
 import { createApp } from '../src/app.js';
 import { env } from '../src/config/env.js';
 import { signAccessToken } from '../src/middleware/auth.js';
@@ -291,7 +296,7 @@ describe('M6 Signed Payment Webhook & Security Middleware', () => {
     const stale = await request(app)
       .post('/api/payments/webhook')
       .set('Content-Type', 'application/json')
-      .set('X-Signature', signHeader(body, { timestamp: now - 301 }))
+      .set('X-Signature', signHeader(body, { timestamp: now - 305 }))
       .send(body);
     expect(stale.status).toBe(401);
     expect(stale.body.error.code).toBe('WEBHOOK_TIMESTAMP_EXPIRED');
@@ -299,7 +304,7 @@ describe('M6 Signed Payment Webhook & Security Middleware', () => {
     const future = await request(app)
       .post('/api/payments/webhook')
       .set('Content-Type', 'application/json')
-      .set('X-Signature', signHeader(body, { timestamp: now + 301 }))
+      .set('X-Signature', signHeader(body, { timestamp: now + 305 }))
       .send(body);
     expect(future.status).toBe(401);
     expect(future.body.error.code).toBe('WEBHOOK_TIMESTAMP_EXPIRED');

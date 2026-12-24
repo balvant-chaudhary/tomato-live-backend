@@ -36,6 +36,11 @@ vi.mock('../src/modules/dispatch/dispatch.hooks.js', () => ({
   },
 }));
 
+vi.mock('../src/modules/tracking/tracking.hooks.js', () => ({
+  onOrderUpdated: vi.fn(async () => undefined),
+  onRiderLocationUpdated: vi.fn(async () => undefined),
+}));
+
 import { createApp } from '../src/app.js';
 import { signAccessToken } from '../src/middleware/auth.js';
 import { hashOrderPayload } from '../src/modules/orders/orders.service.js';

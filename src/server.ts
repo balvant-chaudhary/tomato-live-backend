@@ -5,6 +5,7 @@ import {
   closeDispatchQueueAndWorker,
   startDispatchWorker,
 } from './modules/dispatch/dispatch.queue.js';
+import { resetTrackingPubSub } from './modules/tracking/tracking.pubsub.js';
 import { closeRedisClients } from './redis/client.js';
 
 const app = createApp();
@@ -35,8 +36,9 @@ async function shutdown(signal: string): Promise<void> {
     });
   });
 
-  // Close BullMQ worker & queue before shutting down Redis/Postgres pools.
+  // Close BullMQ worker & queue and tracking Pub/Sub listeners before closing pools.
   await closeDispatchQueueAndWorker();
+  await resetTrackingPubSub();
   await Promise.allSettled([closePool(), closeRedisClients()]);
   process.exit(0);
 }

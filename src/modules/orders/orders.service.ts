@@ -3,6 +3,7 @@ import { query, withTransaction } from '../../db/pool.js';
 import type { AuthUser } from '../../middleware/auth.js';
 import { AppError } from '../../middleware/errorHandler.js';
 import { onOrderReady } from '../dispatch/dispatch.hooks.js';
+import { onOrderUpdated } from '../tracking/tracking.hooks.js';
 import type {
   NormalizedCreateOrderInput,
   NormalizedOrderItem,
@@ -14,7 +15,7 @@ import type {
 const CREATE_ORDER_ENDPOINT = 'POST /api/orders';
 const DEFAULT_DROPOFF_OFFSET_DEGREES = 0.01;
 
-const ORDER_COLUMNS = `
+export const ORDER_COLUMNS = `
   id,
   customer_id,
   restaurant_id,
@@ -35,7 +36,7 @@ const ORDER_COLUMNS = `
   delivered_at
 `;
 
-interface OrderRow {
+export interface OrderRow {
   id: string;
   customer_id: string;
   restaurant_id: string;
@@ -131,7 +132,7 @@ function toIsoString(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
-function formatOrder(row: OrderRow): OrderResponse {
+export function formatOrder(row: OrderRow): OrderResponse {
   return {
     id: row.id,
     customer_id: row.customer_id,
@@ -524,6 +525,15 @@ export async function transitionOrderStatus(
       shouldTriggerReadyHook: fromStatus === 'ACCEPTED' && targetStatus === 'READY',
     };
   });
+
+  try {
+    await onOrderUpdated(updatedOrder.id, 'status_changed', {
+      status: updatedOrder.status,
+      rider_id: updatedOrder.rider_id,
+    });
+  } catch (err) {
+    console.error(`[orders] onOrderUpdated hook failed for order ${updatedOrder.id}:`, err);
+  }
 
   if (shouldTriggerReadyHook) {
     try {

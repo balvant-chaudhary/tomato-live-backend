@@ -15,6 +15,7 @@ export const openApiDocument = {
     { name: 'System', description: 'Health and service diagnostics' },
     { name: 'Auth', description: 'Registration, login, and identity endpoints' },
     { name: 'Orders', description: 'Order lifecycle state machine and idempotent creation' },
+    { name: 'Tracking', description: 'Real-time SSE order tracking and dynamic Haversine ETA' },
     { name: 'Riders', description: 'High-frequency rider location ingestion and online presence' },
     { name: 'Payments', description: 'Signed payment webhooks with replay protection' },
     { name: 'Eval', description: 'Automated evaluation hooks (guarded by ENABLE_EVAL_HOOKS)' },
@@ -171,6 +172,69 @@ export const openApiDocument = {
           },
         },
       },
+      TrackingEventPayload: {
+        type: 'object',
+        required: [
+          'event',
+          'order_id',
+          'status',
+          'payment_status',
+          'rider_id',
+          'rider_location',
+          'pickup',
+          'dropoff',
+          'eta',
+          'timestamp',
+        ],
+        properties: {
+          event: {
+            type: 'string',
+            enum: ['snapshot', 'status_changed', 'rider_assigned', 'rider_location'],
+          },
+          order_id: { type: 'string', format: 'uuid' },
+          status: { $ref: '#/components/schemas/OrderStatus' },
+          payment_status: { $ref: '#/components/schemas/PaymentStatus' },
+          rider_id: { type: 'string', format: 'uuid', nullable: true },
+          rider_location: {
+            type: 'object',
+            nullable: true,
+            properties: {
+              lat: { type: 'number' },
+              lng: { type: 'number' },
+              ts: { type: 'integer' },
+              heading: { type: 'number' },
+              speed_kmh: { type: 'number' },
+            },
+          },
+          pickup: {
+            type: 'object',
+            required: ['lat', 'lng'],
+            properties: {
+              lat: { type: 'number' },
+              lng: { type: 'number' },
+            },
+          },
+          dropoff: {
+            type: 'object',
+            required: ['lat', 'lng'],
+            properties: {
+              lat: { type: 'number' },
+              lng: { type: 'number' },
+            },
+          },
+          eta: {
+            type: 'object',
+            required: ['distance_km', 'eta_minutes', 'estimated_arrival_iso'],
+            properties: {
+              distance_km: { type: 'number' },
+              eta_minutes: { type: 'integer' },
+              estimated_arrival_iso: { type: 'string', format: 'date-time', nullable: true },
+            },
+          },
+          metadata: { type: 'object' },
+          timestamp: { type: 'string', format: 'date-time' },
+        },
+      },
       RiderLocationRequest: {
         type: 'object',
         required: ['lat', 'lng'],
@@ -206,6 +270,24 @@ export const openApiDocument = {
                 order_id: { type: 'string', format: 'uuid' },
                 expires_at: { type: 'string', format: 'date-time' },
               },
+            },
+          },
+        },
+      },
+      AcceptRiderOfferResponse: {
+        type: 'object',
+        required: ['accepted', 'offer_id', 'order', 'rider'],
+        properties: {
+          accepted: { type: 'boolean', enum: [true] },
+          offer_id: { type: 'string', format: 'uuid' },
+          order: { $ref: '#/components/schemas/Order' },
+          rider: {
+            type: 'object',
+            required: ['id', 'active_orders', 'capacity'],
+            properties: {
+              id: { type: 'string', format: 'uuid' },
+              active_orders: { type: 'integer' },
+              capacity: { type: 'integer' },
             },
           },
         },
@@ -727,6 +809,72 @@ export const openApiDocument = {
         },
       },
     },
+    '/api/orders/{id}/track': {
+      get: {
+        tags: ['Tracking'],
+        summary: 'Stream real-time order status, rider location, and dynamic ETA via SSE',
+        description:
+          'Accepts `Authorization: Bearer <jwt>` or `?token=<jwt>` (for native EventSource). Emits unnamed `data: <json>\\n\\n` frames with a 20-second `: ping` heartbeat.',
+        security: [{ BearerAuth: [] }],
+        parameters: [
+          {
+            in: 'path',
+            name: 'id',
+            required: true,
+            schema: { type: 'string', format: 'uuid' },
+          },
+          {
+            in: 'query',
+            name: 'token',
+            required: false,
+            schema: { type: 'string' },
+            description: 'Optional JWT alternative to the Authorization header for EventSource clients.',
+          },
+        ],
+        responses: {
+          '200': {
+            description: 'Server-Sent Events stream emitting TrackingEventPayload JSON frames.',
+            content: {
+              'text/event-stream': {
+                schema: { $ref: '#/components/schemas/TrackingEventPayload' },
+              },
+            },
+          },
+          '400': {
+            description: 'Invalid order UUID.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '401': {
+            description: 'Missing, invalid, or expired token.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '403': {
+            description: 'Caller does not own or serve this order.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '404': {
+            description: 'Order not found.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+        },
+      },
+    },
     '/api/riders/{id}/location': {
       post: {
         tags: ['Riders'],
@@ -832,6 +980,78 @@ export const openApiDocument = {
           },
           '403': {
             description: 'Only the owning rider or an admin may view offers.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+        },
+      },
+    },
+    '/api/riders/{id}/offers/{offerId}/accept': {
+      post: {
+        tags: ['Riders'],
+        summary: 'Atomically accept a pending dispatch offer before its 30s expiration',
+        security: [{ BearerAuth: [] }],
+        parameters: [
+          {
+            in: 'path',
+            name: 'id',
+            required: true,
+            schema: { type: 'string', format: 'uuid' },
+          },
+          {
+            in: 'path',
+            name: 'offerId',
+            required: true,
+            schema: { type: 'string', format: 'uuid' },
+          },
+        ],
+        responses: {
+          '200': {
+            description: 'Offer accepted and order assigned atomically.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/AcceptRiderOfferResponse' },
+              },
+            },
+          },
+          '400': {
+            description: 'Invalid rider or offer UUID.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '401': {
+            description: 'Missing or invalid token.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '403': {
+            description: 'Only the owning rider or an admin may accept this offer.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '404': {
+            description: 'Offer, order, or rider not found.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '409': {
+            description:
+              'OFFER_EXPIRED, OFFER_NOT_PENDING, ORDER_NOT_READY, ORDER_ALREADY_ASSIGNED, or RIDER_AT_CAPACITY.',
             content: {
               'application/json': {
                 schema: { $ref: '#/components/schemas/ErrorResponse' },

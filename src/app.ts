@@ -9,6 +9,7 @@ import { evalRouter } from './modules/eval/eval.routes.js';
 import { ordersRouter } from './modules/orders/orders.routes.js';
 import { paymentsRouter } from './modules/payments/payments.routes.js';
 import { ridersRouter } from './modules/riders/riders.routes.js';
+import { trackingRouter } from './modules/tracking/tracking.routes.js';
 import { openApiDocument } from './openapi.js';
 import { checkRedisHealth } from './redis/client.js';
 
@@ -45,6 +46,8 @@ export function createApp(): express.Express {
   });
 
   app.use('/api/auth', authRouter);
+  // Mount trackingRouter before ordersRouter so GET /api/orders/:id/track accepts ?token=.
+  app.use('/api/orders', trackingRouter);
   app.use('/api/orders', ordersRouter);
   app.use('/api/riders', ridersRouter);
   app.use('/api/eval', evalRouter);

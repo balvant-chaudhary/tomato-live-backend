@@ -53,6 +53,31 @@ export function signAccessToken(
   });
 }
 
+export function verifyAccessToken(token: string): AuthUser {
+  try {
+    const decoded = jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] });
+    const parsed = tokenPayloadSchema.safeParse(decoded);
+    if (!parsed.success) {
+      throw new AppError(401, 'INVALID_TOKEN', 'Token payload is invalid');
+    }
+
+    return {
+      id: parsed.data.sub,
+      role: parsed.data.role,
+      actorId: parsed.data.actorId,
+      ...(parsed.data.email !== undefined ? { email: parsed.data.email } : {}),
+    };
+  } catch (err) {
+    if (err instanceof AppError) {
+      throw err;
+    }
+    if (err instanceof jwt.TokenExpiredError) {
+      throw new AppError(401, 'TOKEN_EXPIRED', 'Authentication token has expired');
+    }
+    throw new AppError(401, 'INVALID_TOKEN', 'Invalid authentication token');
+  }
+}
+
 export const authenticate: RequestHandler = (req, _res, next) => {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) {
@@ -67,26 +92,41 @@ export const authenticate: RequestHandler = (req, _res, next) => {
   }
 
   try {
-    const decoded = jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] });
-    const parsed = tokenPayloadSchema.safeParse(decoded);
-    if (!parsed.success) {
-      next(new AppError(401, 'INVALID_TOKEN', 'Token payload is invalid'));
-      return;
-    }
-
-    req.user = {
-      id: parsed.data.sub,
-      role: parsed.data.role,
-      actorId: parsed.data.actorId,
-      ...(parsed.data.email !== undefined ? { email: parsed.data.email } : {}),
-    };
+    req.user = verifyAccessToken(token);
     next();
   } catch (err) {
-    if (err instanceof jwt.TokenExpiredError) {
-      next(new AppError(401, 'TOKEN_EXPIRED', 'Authentication token has expired'));
+    next(err);
+  }
+};
+
+/**
+ * Authenticates via `Authorization: Bearer <jwt>` or optional `?token=<jwt>` query param
+ * (used by native browser EventSource SSE clients that cannot set custom headers).
+ */
+export const authenticateHeaderOrQuery: RequestHandler = (req, _res, next) => {
+  const header = req.headers.authorization;
+  let token: string | undefined;
+
+  if (header !== undefined) {
+    if (!header.startsWith('Bearer ')) {
+      next(new AppError(401, 'UNAUTHORIZED', 'Missing or invalid Authorization header'));
       return;
     }
-    next(new AppError(401, 'INVALID_TOKEN', 'Invalid authentication token'));
+    token = header.slice('Bearer '.length).trim();
+  } else if (typeof req.query.token === 'string') {
+    token = req.query.token.trim();
+  }
+
+  if (!token) {
+    next(new AppError(401, 'UNAUTHORIZED', 'Missing authentication token'));
+    return;
+  }
+
+  try {
+    req.user = verifyAccessToken(token);
+    next();
+  } catch (err) {
+    next(err);
   }
 };
 

@@ -135,11 +135,14 @@ describe('M4 Part 1 BullMQ Dispatch Queue, Offers, and Test Hook', () => {
 
     it('formats dash-separated non-integer jobIds without colons', () => {
       const dId = dispatchOrderJobId(ORDER_ID, 1);
+      const cId = dispatchOrderJobId(ORDER_ID, 1, OFFER_ID);
       const eId = expireOfferJobId(OFFER_ID);
 
-      expect(dId).toBe(`dispatch-${ORDER_ID}-attempt-1`);
+      expect(dId).toBe(`dispatch-${ORDER_ID}-init-attempt-1`);
+      expect(cId).toBe(`dispatch-${ORDER_ID}-${OFFER_ID}-attempt-1`);
       expect(eId).toBe(`expire-offer-${OFFER_ID}`);
       expect(dId).not.toContain(':');
+      expect(cId).not.toContain(':');
       expect(eId).not.toContain(':');
       expect(/^\d+$/.test(dId)).toBe(false);
       expect(/^\d+$/.test(eId)).toBe(false);
@@ -152,8 +155,8 @@ describe('M4 Part 1 BullMQ Dispatch Queue, Offers, and Test Hook', () => {
       expect(mockQueueAdd).toHaveBeenCalledTimes(1);
       expect(mockQueueAdd).toHaveBeenCalledWith(
         DISPATCH_ORDER_JOB,
-        { orderId: ORDER_ID, attempt: 1 },
-        { jobId: `dispatch-${ORDER_ID}-attempt-1` },
+        { orderId: ORDER_ID, attempt: 1, cascadeKey: 'init' },
+        { jobId: `dispatch-${ORDER_ID}-init-attempt-1` },
       );
 
       mockQueueAdd.mockReset();
@@ -280,8 +283,8 @@ describe('M4 Part 1 BullMQ Dispatch Queue, Offers, and Test Hook', () => {
       expect(mockFindNearestOnlineRiders).toHaveBeenCalledTimes(4);
       expect(mockQueueAdd).toHaveBeenCalledWith(
         DISPATCH_ORDER_JOB,
-        { orderId: ORDER_ID, attempt: 2 },
-        { jobId: `dispatch-${ORDER_ID}-attempt-2`, delay: 5_000 },
+        { orderId: ORDER_ID, attempt: 2, cascadeKey: 'init' },
+        { jobId: `dispatch-${ORDER_ID}-init-attempt-2`, delay: 5_000 },
       );
 
       mockQueueAdd.mockReset();
@@ -300,7 +303,7 @@ describe('M4 Part 1 BullMQ Dispatch Queue, Offers, and Test Hook', () => {
   });
 
   describe('processExpireOffer', () => {
-    it('expires PENDING offer and cascades by enqueueing dispatch-order', async () => {
+    it('expires PENDING offer and cascades with attempt=1 and unique cascadeKey', async () => {
       mockQuery.mockResolvedValueOnce({ rows: [{ order_id: ORDER_ID }] });
 
       const result = await processExpireOffer(OFFER_ID);
@@ -308,8 +311,8 @@ describe('M4 Part 1 BullMQ Dispatch Queue, Offers, and Test Hook', () => {
       expect(mockQueueAdd).toHaveBeenCalledTimes(1);
       expect(mockQueueAdd).toHaveBeenCalledWith(
         DISPATCH_ORDER_JOB,
-        { orderId: ORDER_ID, attempt: expect.any(Number) },
-        { jobId: expect.stringMatching(new RegExp(`^dispatch-${ORDER_ID}-attempt-\\d+$`)) },
+        { orderId: ORDER_ID, attempt: 1, cascadeKey: OFFER_ID },
+        { jobId: `dispatch-${ORDER_ID}-${OFFER_ID}-attempt-1` },
       );
     });
 
