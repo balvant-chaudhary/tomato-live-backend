@@ -41,6 +41,14 @@ vi.mock('../src/modules/tracking/tracking.hooks.js', () => ({
   onRiderLocationUpdated: vi.fn(async () => undefined),
 }));
 
+vi.mock('../src/modules/riders/riders.geo.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/modules/riders/riders.geo.js')>();
+  return {
+    ...actual,
+    removeRiderActiveOrder: vi.fn(async () => undefined),
+  };
+});
+
 import { createApp } from '../src/app.js';
 import { signAccessToken } from '../src/middleware/auth.js';
 import { hashOrderPayload } from '../src/modules/orders/orders.service.js';

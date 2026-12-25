@@ -5,6 +5,7 @@ const {
   mockClientQuery,
   mockQuery,
   mockFindNearestOnlineRiders,
+  mockAddRiderActiveOrder,
   mockCancelExpireOfferJob,
   mockEnqueueDispatchOrder,
   mockOnOrderUpdated,
@@ -14,6 +15,7 @@ const {
   mockClientQuery: vi.fn(),
   mockQuery: vi.fn(),
   mockFindNearestOnlineRiders: vi.fn(async () => []),
+  mockAddRiderActiveOrder: vi.fn(async () => undefined),
   mockCancelExpireOfferJob: vi.fn(),
   mockEnqueueDispatchOrder: vi.fn(),
   mockOnOrderUpdated: vi.fn(),
@@ -67,6 +69,7 @@ vi.mock('../src/modules/riders/riders.geo.js', async (importOriginal) => {
   return {
     ...actual,
     findNearestOnlineRiders: (...args: unknown[]) => mockFindNearestOnlineRiders(...args),
+    addRiderActiveOrder: (...args: unknown[]) => mockAddRiderActiveOrder(...args),
   };
 });
 
@@ -76,6 +79,16 @@ vi.mock('../src/modules/tracking/tracking.hooks.js', () => ({
     txEvents.push('ON_ORDER_UPDATED');
     await mockOnOrderUpdated(orderId, eventType, payload);
   },
+}));
+
+vi.mock('../src/modules/dispatch/dispatch.surge.js', () => ({
+  calculateZoneSurge: vi.fn(async () => ({
+    surge_multiplier: 1.0,
+    level: 'NORMAL',
+    ready_orders: 0,
+    available_riders: 5,
+    radius_km: 10,
+  })),
 }));
 
 import { createApp } from '../src/app.js';
@@ -125,6 +138,8 @@ describe('M4 Part 2 Atomic Offer Acceptance & Cascade Retry Fix', () => {
     mockQuery.mockReset();
     mockFindNearestOnlineRiders.mockReset();
     mockFindNearestOnlineRiders.mockResolvedValue([]);
+    mockAddRiderActiveOrder.mockReset();
+    mockAddRiderActiveOrder.mockResolvedValue(undefined);
     mockCancelExpireOfferJob.mockReset();
     mockEnqueueDispatchOrder.mockReset();
     mockOnOrderUpdated.mockReset();
@@ -242,11 +257,17 @@ describe('M4 Part 2 Atomic Offer Acceptance & Cascade Retry Fix', () => {
     expect(typeof res.body.order.total).toBe('number');
     expect(lockOrderLog).toEqual(['rider_offers', 'orders', 'riders']);
     expect(txEvents).toEqual(['BEGIN', 'COMMIT', 'CANCEL_EXPIRE_JOB', 'ON_ORDER_UPDATED']);
+    expect(mockAddRiderActiveOrder).toHaveBeenCalledWith(RIDER_A_ID, ORDER_ID);
     expect(mockCancelExpireOfferJob).toHaveBeenCalledWith(OFFER_ID);
-    expect(mockOnOrderUpdated).toHaveBeenCalledWith(ORDER_ID, 'rider_assigned', {
-      rider_id: RIDER_A_ID,
-      offer_id: OFFER_ID,
-    });
+    expect(mockOnOrderUpdated).toHaveBeenCalledWith(
+      ORDER_ID,
+      'rider_assigned',
+      expect.objectContaining({
+        rider_id: RIDER_A_ID,
+        offer_id: OFFER_ID,
+        surge_multiplier: 1.0,
+      }),
+    );
 
     const eventInsertCall = mockClientQuery.mock.calls[6];
     expect(String(eventInsertCall?.[0])).toContain('INSERT INTO order_events');
@@ -254,6 +275,7 @@ describe('M4 Part 2 Atomic Offer Acceptance & Cascade Retry Fix', () => {
       event: 'rider_assigned',
       offer_id: OFFER_ID,
       rider_id: RIDER_A_ID,
+      surge_multiplier: 1.0,
     });
   });
 
@@ -382,7 +404,7 @@ describe('M4 Part 2 Atomic Offer Acceptance & Cascade Retry Fix', () => {
       .mockResolvedValueOnce({ rows: [] }); // tried riders
 
     const result = await processDispatchOrder(ORDER_ID, 1, OFFER_ID);
-    expect(result).toEqual({ dispatched: false, reason: 'no_eligible_rider', retried: true });
+    expect(result).toMatchObject({ dispatched: false, reason: 'no_eligible_rider', retried: true });
     expect(mockEnqueueDispatchOrder).toHaveBeenCalledWith(ORDER_ID, 2, 5_000, OFFER_ID);
   });
 

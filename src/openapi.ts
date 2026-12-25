@@ -17,7 +17,9 @@ export const openApiDocument = {
     { name: 'Orders', description: 'Order lifecycle state machine and idempotent creation' },
     { name: 'Tracking', description: 'Real-time SSE order tracking and dynamic Haversine ETA' },
     { name: 'Riders', description: 'High-frequency rider location ingestion and online presence' },
+    { name: 'Dispatch', description: 'Zone surge pricing, batching, and BullMQ dispatch queues' },
     { name: 'Payments', description: 'Signed payment webhooks with replay protection' },
+    { name: 'Support', description: 'Grounded AI support with tool calling and ops delay classification' },
     { name: 'Eval', description: 'Automated evaluation hooks (guarded by ENABLE_EVAL_HOOKS)' },
   ],
   components: {
@@ -292,6 +294,17 @@ export const openApiDocument = {
           },
         },
       },
+      ZoneSurgeResponse: {
+        type: 'object',
+        required: ['surge_multiplier', 'level', 'ready_orders', 'available_riders', 'radius_km'],
+        properties: {
+          surge_multiplier: { type: 'number', enum: [1.0, 1.25, 1.5, 2.0] },
+          level: { type: 'string', enum: ['NORMAL', 'MODERATE', 'HIGH', 'CRITICAL'] },
+          ready_orders: { type: 'integer' },
+          available_riders: { type: 'integer' },
+          radius_km: { type: 'number' },
+        },
+      },
       PaymentWebhookRequest: {
         type: 'object',
         required: ['id', 'type', 'data'],
@@ -317,6 +330,95 @@ export const openApiDocument = {
           event_id: { type: 'string' },
           order_id: { type: 'string', format: 'uuid' },
           payment_status: { $ref: '#/components/schemas/PaymentStatus' },
+        },
+      },
+      SupportAskRequest: {
+        type: 'object',
+        required: ['order_id', 'question'],
+        properties: {
+          order_id: {
+            type: 'string',
+            format: 'uuid',
+            description: 'Also accepts alias `orderId`.',
+          },
+          question: {
+            type: 'string',
+            minLength: 1,
+            maxLength: 1000,
+            description: 'Also accepts alias `message`.',
+          },
+        },
+      },
+      DelayClassification: {
+        type: 'object',
+        required: ['delay_category', 'severity', 'signals', 'summary'],
+        properties: {
+          delay_category: {
+            type: 'string',
+            enum: [
+              'DELIVERED',
+              'CANCELLED',
+              'PAYMENT_PENDING',
+              'RESTAURANT_ACCEPTANCE_DELAY',
+              'RESTAURANT_PREP_DELAY',
+              'DISPATCH_TIMEOUT_CASCADE',
+              'NO_RIDER_AVAILABLE',
+              'RIDER_OFFLINE',
+              'PICKUP_WAIT_DELAY',
+              'DELIVERY_TRANSIT_DELAY',
+              'ON_TIME',
+            ],
+          },
+          severity: {
+            type: 'string',
+            enum: ['none', 'low', 'medium', 'high'],
+          },
+          signals: {
+            type: 'array',
+            items: { type: 'string' },
+          },
+          summary: { type: 'string' },
+        },
+      },
+      SupportAskResponse: {
+        type: 'object',
+        required: [
+          'answer',
+          'order_id',
+          'order_status',
+          'payment_status',
+          'rider_id',
+          'eta',
+          'delay_classification',
+          'tools_called',
+          'grounded',
+          'mode',
+        ],
+        properties: {
+          answer: { type: 'string' },
+          order_id: { type: 'string', format: 'uuid' },
+          order_status: { $ref: '#/components/schemas/OrderStatus' },
+          payment_status: { $ref: '#/components/schemas/PaymentStatus' },
+          rider_id: { type: 'string', format: 'uuid', nullable: true },
+          eta: {
+            type: 'object',
+            nullable: true,
+            properties: {
+              distance_km: { type: 'number' },
+              eta_minutes: { type: 'integer' },
+              estimated_arrival_iso: { type: 'string', format: 'date-time', nullable: true },
+            },
+          },
+          delay_classification: { $ref: '#/components/schemas/DelayClassification' },
+          tools_called: {
+            type: 'array',
+            items: { type: 'string' },
+          },
+          grounded: { type: 'boolean', enum: [true] },
+          mode: {
+            type: 'string',
+            enum: ['gemini_tools', 'deterministic_fallback'],
+          },
         },
       },
       ErrorResponse: {
@@ -537,6 +639,14 @@ export const openApiDocument = {
               },
             },
           },
+          '429': {
+            description: 'Rate limit exceeded (RATE_LIMIT_EXCEEDED, 30 req / 60s per IP).',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
         },
       },
     },
@@ -571,6 +681,14 @@ export const openApiDocument = {
           },
           '401': {
             description: 'Invalid credentials.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '429': {
+            description: 'Rate limit exceeded (RATE_LIMIT_EXCEEDED, 30 req / 60s per IP).',
             content: {
               'application/json': {
                 schema: { $ref: '#/components/schemas/ErrorResponse' },
@@ -670,6 +788,14 @@ export const openApiDocument = {
           },
           '409': {
             description: 'Idempotency-Key reused with a different payload or user (IDEMPOTENCY_CONFLICT).',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '429': {
+            description: 'Rate limit exceeded (RATE_LIMIT_EXCEEDED, 120 req / 60s per user).',
             content: {
               'application/json': {
                 schema: { $ref: '#/components/schemas/ErrorResponse' },
@@ -1061,6 +1187,53 @@ export const openApiDocument = {
         },
       },
     },
+    '/api/dispatch/surge': {
+      get: {
+        tags: ['Dispatch'],
+        summary: 'Calculate real-time zone surge multiplier within 10km of coordinates',
+        security: [{ BearerAuth: [] }],
+        parameters: [
+          {
+            in: 'query',
+            name: 'lat',
+            required: true,
+            schema: { type: 'number', minimum: -90, maximum: 90 },
+          },
+          {
+            in: 'query',
+            name: 'lng',
+            required: true,
+            schema: { type: 'number', minimum: -180, maximum: 180 },
+          },
+        ],
+        responses: {
+          '200': {
+            description: 'Zone surge multiplier and supply/demand counts.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ZoneSurgeResponse' },
+              },
+            },
+          },
+          '400': {
+            description: 'Invalid lat/lng query parameters.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '401': {
+            description: 'Missing or invalid token.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+        },
+      },
+    },
     '/api/payments/webhook': {
       post: {
         tags: ['Payments'],
@@ -1114,6 +1287,73 @@ export const openApiDocument = {
           },
           '404': {
             description: 'Target order not found (transaction rolled back).',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+        },
+      },
+    },
+    '/api/support/ask': {
+      post: {
+        tags: ['Support'],
+        summary: 'Ask grounded AI support about an order status, ETA, or delay reason',
+        description:
+          'Uses @google/genai function calling over real Postgres/Redis read tools with strict orderId authorization enforcement and deterministic grounded fallback.',
+        security: [{ BearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/SupportAskRequest' },
+            },
+          },
+        },
+        responses: {
+          '200': {
+            description: 'Grounded support response with structured order state and delay classification.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/SupportAskResponse' },
+              },
+            },
+          },
+          '400': {
+            description: 'Validation error.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '401': {
+            description: 'Missing or invalid token.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '403': {
+            description: 'Caller does not own or serve this order.',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '404': {
+            description: 'Order not found (ORDER_NOT_FOUND).',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ErrorResponse' },
+              },
+            },
+          },
+          '429': {
+            description: 'Rate limit exceeded (RATE_LIMIT_EXCEEDED, 20 req / 60s per user).',
             content: {
               'application/json': {
                 schema: { $ref: '#/components/schemas/ErrorResponse' },

@@ -1,4 +1,5 @@
 import type { Redis } from 'ioredis';
+import { env } from '../../config/env.js';
 import { query } from '../../db/pool.js';
 import { getRedisClient } from '../../redis/client.js';
 
@@ -7,6 +8,7 @@ export const RIDER_ONLINE_TTL_SECONDS = 60;
 export const RIDER_LOCATION_TTL_SECONDS = 300;
 export const RIDER_DB_SYNC_TTL_SECONDS = 30;
 export const RIDER_EXISTS_TTL_SECONDS = 300;
+export const RIDER_ACTIVE_ORDERS_TTL_SECONDS = 14_400;
 
 export function riderOnlineKey(riderId: string): string {
   return `rider:online:${riderId}`;
@@ -22,6 +24,10 @@ export function riderDbSyncKey(riderId: string): string {
 
 export function riderExistsKey(riderId: string): string {
   return `rider:exists:${riderId}`;
+}
+
+export function riderActiveOrdersKey(riderId: string): string {
+  return `rider:active_orders:${riderId}`;
 }
 
 export interface RiderLocationInput {
@@ -242,4 +248,36 @@ export async function getRiderLiveLocation(riderId: string): Promise<RiderLiveLo
   }
 
   return location;
+}
+
+export async function addRiderActiveOrder(riderId: string, orderId: string): Promise<void> {
+  if (!env.REDIS_URL) {
+    return;
+  }
+
+  const client = await getConnectedRedisClient();
+  const key = riderActiveOrdersKey(riderId);
+  const pipeline = client.pipeline();
+  pipeline.sadd(key, orderId);
+  pipeline.expire(key, RIDER_ACTIVE_ORDERS_TTL_SECONDS);
+  const results = await pipeline.exec();
+  assertPipelineSucceeded(results);
+}
+
+export async function removeRiderActiveOrder(riderId: string, orderId: string): Promise<void> {
+  if (!env.REDIS_URL) {
+    return;
+  }
+
+  const client = await getConnectedRedisClient();
+  await client.srem(riderActiveOrdersKey(riderId), orderId);
+}
+
+export async function getRiderActiveOrderIds(riderId: string): Promise<string[]> {
+  if (!env.REDIS_URL) {
+    return [];
+  }
+
+  const client = await getConnectedRedisClient();
+  return client.smembers(riderActiveOrdersKey(riderId));
 }

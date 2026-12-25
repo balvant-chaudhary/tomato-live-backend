@@ -169,7 +169,7 @@ export function startDispatchWorker(): Worker<DispatchJobData, void, string> {
     handleDispatchJob,
     {
       connection: buildBullMqConnectionOptions(requireRedisUrl()),
-      concurrency: 10,
+      concurrency: 5,
     },
   );
 

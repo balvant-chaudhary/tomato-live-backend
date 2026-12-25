@@ -25,9 +25,11 @@ export function isLocalDatabaseHost(connectionString: string): boolean {
 export function buildPoolConfig(connectionString: string): pg.PoolConfig {
   const config: pg.PoolConfig = {
     connectionString,
-    max: 20,
-    idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 5_000,
+    max: env.DB_POOL_MAX,
+    idleTimeoutMillis: 15_000,
+    connectionTimeoutMillis: 10_000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
   };
 
   if (!isLocalDatabaseHost(connectionString)) {
@@ -58,7 +60,7 @@ export function getPool(): pg.Pool {
     poolInstance = new Pool(buildPoolConfig(env.DATABASE_URL));
 
     poolInstance.on('error', (err) => {
-      console.error('[db] Unexpected idle client error:', err);
+      console.error('[db:pool] Idle client error:', err.message);
     });
   }
 
@@ -76,6 +78,13 @@ export async function withTransaction<T>(
   fn: (client: PoolClient) => Promise<T>,
 ): Promise<T> {
   const client = await getPool().connect();
+  let clientBroken = false;
+  const onClientError = (err: Error): void => {
+    clientBroken = true;
+    console.error('[db:client] Active client error:', err.message);
+  };
+  client.on('error', onClientError);
+
   try {
     await client.query('BEGIN');
     const result = await fn(client);
@@ -85,11 +94,14 @@ export async function withTransaction<T>(
     try {
       await client.query('ROLLBACK');
     } catch (rollbackErr) {
-      console.error('[db] Transaction rollback failed:', rollbackErr);
+      const message =
+        rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
+      console.error('[db:client] Transaction rollback failed:', message);
     }
     throw err;
   } finally {
-    client.release();
+    client.off('error', onClientError);
+    client.release(clientBroken ? true : undefined);
   }
 }
 

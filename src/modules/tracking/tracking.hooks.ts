@@ -1,7 +1,11 @@
 import { env } from '../../config/env.js';
 import { query } from '../../db/pool.js';
 import type { OrderStatus, PaymentStatus } from '../orders/orders.schemas.js';
-import { getRiderLiveLocation } from '../riders/riders.geo.js';
+import {
+  getRiderActiveOrderIds,
+  getRiderLiveLocation,
+  removeRiderActiveOrder,
+} from '../riders/riders.geo.js';
 import { calculateOrderEta } from './eta.js';
 import {
   publishOrderTrackingEvent,
@@ -81,14 +85,47 @@ export async function onRiderLocationUpdated(
   coords: RiderLocationEvent,
 ): Promise<void> {
   try {
-    const result = await query<TrackingOrderRow>(
-      `SELECT id, status, payment_status, rider_id, pickup_lat, pickup_lng, dropoff_lat, dropoff_lng
-       FROM orders
-       WHERE rider_id = $1 AND status IN ('READY', 'PICKED_UP')`,
-      [riderId],
-    );
+    let activeOrders: TrackingOrderRow[];
 
-    if (result.rows.length === 0) {
+    if (env.REDIS_URL) {
+      const activeOrderIds = await getRiderActiveOrderIds(riderId);
+      if (activeOrderIds.length === 0) {
+        return;
+      }
+
+      const result = await query<TrackingOrderRow>(
+        `SELECT id, status, payment_status, rider_id, pickup_lat, pickup_lng, dropoff_lat, dropoff_lng
+         FROM orders
+         WHERE id = ANY($1::uuid[]) AND status IN ('READY', 'PICKED_UP')`,
+        [activeOrderIds],
+      );
+      activeOrders = result.rows;
+
+      const stillActiveSet = new Set(activeOrders.map((order) => order.id));
+      const staleOrderIds = activeOrderIds.filter((id) => !stillActiveSet.has(id));
+      if (staleOrderIds.length > 0) {
+        await Promise.all(
+          staleOrderIds.map((staleId) =>
+            removeRiderActiveOrder(riderId, staleId).catch((err: unknown) => {
+              console.error(
+                `[tracking] Failed to prune stale active order ${staleId} for rider ${riderId}:`,
+                err,
+              );
+            }),
+          ),
+        );
+      }
+    } else {
+      const result = await query<TrackingOrderRow>(
+        `SELECT id, status, payment_status, rider_id, pickup_lat, pickup_lng, dropoff_lat, dropoff_lng
+         FROM orders
+         WHERE rider_id = $1 AND status IN ('READY', 'PICKED_UP')`,
+        [riderId],
+      );
+      activeOrders = result.rows;
+    }
+
+    if (activeOrders.length === 0) {
       return;
     }
 
@@ -105,7 +142,7 @@ export async function onRiderLocationUpdated(
     }
 
     await Promise.all(
-      result.rows.map((order) =>
+      activeOrders.map((order) =>
         publishOrderTrackingEvent(
           order.id,
           buildOrderTrackingPayload(order, 'rider_location', riderLocation, coords.ts),

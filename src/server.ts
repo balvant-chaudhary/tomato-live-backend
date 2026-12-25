@@ -12,7 +12,7 @@ const app = createApp();
 
 if (env.REDIS_URL && env.NODE_ENV !== 'test') {
   startDispatchWorker();
-  console.log('[server] BullMQ dispatch worker started (concurrency: 10)');
+  console.log('[server] BullMQ dispatch worker started (concurrency: 5)');
 }
 
 const server = app.listen(env.PORT, () => {

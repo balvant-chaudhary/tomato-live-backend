@@ -47,6 +47,16 @@ vi.mock('../src/modules/riders/riders.geo.js', async (importOriginal) => {
   };
 });
 
+vi.mock('../src/modules/dispatch/dispatch.surge.js', () => ({
+  calculateZoneSurge: vi.fn(async () => ({
+    surge_multiplier: 1.0,
+    level: 'NORMAL',
+    ready_orders: 0,
+    available_riders: 5,
+    radius_km: 10,
+  })),
+}));
+
 vi.mock('bullmq', () => {
   class MockQueue {
     on = vi.fn();
@@ -206,7 +216,12 @@ describe('M4 Part 1 BullMQ Dispatch Queue, Offers, and Test Hook', () => {
         })
         .mockResolvedValueOnce({ rows: [] }) // no active pending offer
         .mockResolvedValueOnce({ rows: [{ rider_id: RIDER_A_ID }] }) // already tried
-        .mockResolvedValueOnce({ rows: [{ id: RIDER_C_ID }, { id: RIDER_B_ID }] }) // Postgres returns reverse order
+        .mockResolvedValueOnce({
+          rows: [
+            { id: RIDER_C_ID, active_orders: 0, capacity: 2 },
+            { id: RIDER_B_ID, active_orders: 0, capacity: 2 },
+          ],
+        }) // Postgres returns reverse order
         .mockResolvedValueOnce({
           rows: [{ id: OFFER_ID, expires_at: new Date('2026-12-23T17:00:30.000Z') }],
         });
@@ -220,7 +235,11 @@ describe('M4 Part 1 BullMQ Dispatch Queue, Offers, and Test Hook', () => {
 
       const result = await processDispatchOrder(ORDER_ID, 1);
 
-      expect(result).toEqual({ dispatched: true, offerId: OFFER_ID, riderId: RIDER_B_ID });
+      expect(result).toMatchObject({
+        dispatched: true,
+        offerId: OFFER_ID,
+        riderId: RIDER_B_ID,
+      });
       expect(mockFindNearestOnlineRiders).toHaveBeenNthCalledWith(1, {
         lat: 28.6139,
         lng: 77.209,
@@ -255,7 +274,7 @@ describe('M4 Part 1 BullMQ Dispatch Queue, Offers, and Test Hook', () => {
         })
         .mockResolvedValueOnce({ rows: [] })
         .mockResolvedValueOnce({ rows: [] })
-        .mockResolvedValueOnce({ rows: [{ id: RIDER_B_ID }] })
+        .mockResolvedValueOnce({ rows: [{ id: RIDER_B_ID, active_orders: 0, capacity: 2 }] })
         .mockRejectedValueOnce({ code: '23505' });
 
       mockFindNearestOnlineRiders.mockResolvedValueOnce([
@@ -279,7 +298,7 @@ describe('M4 Part 1 BullMQ Dispatch Queue, Offers, and Test Hook', () => {
         .mockResolvedValueOnce({ rows: [] });
 
       const retryRes = await processDispatchOrder(ORDER_ID, 1);
-      expect(retryRes).toEqual({ dispatched: false, reason: 'no_eligible_rider', retried: true });
+      expect(retryRes).toMatchObject({ dispatched: false, reason: 'no_eligible_rider', retried: true });
       expect(mockFindNearestOnlineRiders).toHaveBeenCalledTimes(4);
       expect(mockQueueAdd).toHaveBeenCalledWith(
         DISPATCH_ORDER_JOB,
@@ -297,7 +316,7 @@ describe('M4 Part 1 BullMQ Dispatch Queue, Offers, and Test Hook', () => {
         .mockResolvedValueOnce({ rows: [] });
 
       const exhaustedRes = await processDispatchOrder(ORDER_ID, 12);
-      expect(exhaustedRes).toEqual({ dispatched: false, reason: 'no_eligible_rider', retried: false });
+      expect(exhaustedRes).toMatchObject({ dispatched: false, reason: 'no_eligible_rider', retried: false });
       expect(mockQueueAdd).not.toHaveBeenCalled();
     });
   });

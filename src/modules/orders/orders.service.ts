@@ -3,6 +3,7 @@ import { query, withTransaction } from '../../db/pool.js';
 import type { AuthUser } from '../../middleware/auth.js';
 import { AppError } from '../../middleware/errorHandler.js';
 import { onOrderReady } from '../dispatch/dispatch.hooks.js';
+import { removeRiderActiveOrder } from '../riders/riders.geo.js';
 import { onOrderUpdated } from '../tracking/tracking.hooks.js';
 import type {
   NormalizedCreateOrderInput,
@@ -525,6 +526,20 @@ export async function transitionOrderStatus(
       shouldTriggerReadyHook: fromStatus === 'ACCEPTED' && targetStatus === 'READY',
     };
   });
+
+  if (
+    updatedOrder.rider_id &&
+    (updatedOrder.status === 'DELIVERED' || updatedOrder.status === 'CANCELLED')
+  ) {
+    try {
+      await removeRiderActiveOrder(updatedOrder.rider_id, updatedOrder.id);
+    } catch (err) {
+      console.error(
+        `[orders] Failed to remove active order ${updatedOrder.id} for rider ${updatedOrder.rider_id}:`,
+        err,
+      );
+    }
+  }
 
   try {
     await onOrderUpdated(updatedOrder.id, 'status_changed', {

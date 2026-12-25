@@ -16,6 +16,7 @@ const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
     PORT: z.coerce.number().int().min(1).max(65_535).default(4000),
+    DB_POOL_MAX: z.coerce.number().int().min(1).max(50).default(10),
     DATABASE_URL: z
       .string()
       .trim()
@@ -35,7 +36,9 @@ const envSchema = z
     JWT_SECRET: z.string().min(1).default('dev_jwt_secret_change_me'),
     WEBHOOK_SECRET: z.string().min(1).default('whsec_aiopen_r2_test'),
     ENABLE_EVAL_HOOKS: booleanString,
+    DISABLE_RATE_LIMIT: booleanString,
     GEMINI_API_KEY: z.string().trim().default(''),
+    GEMINI_MODEL: z.string().trim().default('gemini-3.5-flash-lite'),
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV === 'production') {

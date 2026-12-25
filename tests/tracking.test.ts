@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const {
   mockQuery,
   mockGetRiderLiveLocation,
+  mockGetRiderActiveOrderIds,
+  mockRemoveRiderActiveOrder,
   mockSubscribe,
   mockUnsubscribe,
   mockPublish,
@@ -14,6 +16,8 @@ const {
 } = vi.hoisted(() => ({
   mockQuery: vi.fn(),
   mockGetRiderLiveLocation: vi.fn(),
+  mockGetRiderActiveOrderIds: vi.fn(),
+  mockRemoveRiderActiveOrder: vi.fn(),
   mockSubscribe: vi.fn(),
   mockUnsubscribe: vi.fn(),
   mockPublish: vi.fn(),
@@ -99,6 +103,8 @@ vi.mock('../src/modules/riders/riders.geo.js', async (importOriginal) => {
   return {
     ...actual,
     getRiderLiveLocation: (...args: unknown[]) => mockGetRiderLiveLocation(...args),
+    getRiderActiveOrderIds: (...args: unknown[]) => mockGetRiderActiveOrderIds(...args),
+    removeRiderActiveOrder: (...args: unknown[]) => mockRemoveRiderActiveOrder(...args),
   };
 });
 
@@ -176,10 +182,14 @@ describe('M5 Real-Time SSE Order Tracking & Dynamic ETA', () => {
     mockEnv.REDIS_URL = 'redis://localhost:6379';
     mockQuery.mockReset();
     mockGetRiderLiveLocation.mockReset();
+    mockGetRiderActiveOrderIds.mockReset();
+    mockRemoveRiderActiveOrder.mockReset();
     mockSubscribe.mockReset();
     mockUnsubscribe.mockReset();
     mockPublish.mockReset();
     mockGetRiderLiveLocation.mockResolvedValue(null);
+    mockGetRiderActiveOrderIds.mockResolvedValue([]);
+    mockRemoveRiderActiveOrder.mockResolvedValue(undefined);
   });
 
   afterEach(async () => {
@@ -309,7 +319,27 @@ describe('M5 Real-Time SSE Order Tracking & Dynamic ETA', () => {
   });
 
   describe('Tracking hooks', () => {
-    it('onRiderLocationUpdated publishes live location and recalculated ETA only for active orders', async () => {
+    it('onRiderLocationUpdated skips PostgreSQL completely when rider:active_orders is empty in Redis', async () => {
+      mockGetRiderActiveOrderIds.mockResolvedValueOnce([]);
+      const received: TrackingEventPayload[] = [];
+      const unsub = await subscribeOrderTracking(ORDER_ID, (msg) => received.push(msg));
+
+      await onRiderLocationUpdated(RIDER_ID, {
+        lat: 28.63,
+        lng: 77.209,
+        ts: Date.UTC(2026, 11, 23, 17, 10, 0),
+      });
+
+      expect(mockGetRiderActiveOrderIds).toHaveBeenCalledWith(RIDER_ID);
+      expect(mockQuery).not.toHaveBeenCalled();
+      expect(received).toHaveLength(0);
+
+      await unsub();
+    });
+
+    it('onRiderLocationUpdated publishes live location and recalculated ETA only for active orders and prunes stale IDs', async () => {
+      const staleOrderId = '55555555-5555-4555-8555-999999999999';
+      mockGetRiderActiveOrderIds.mockResolvedValueOnce([ORDER_ID, staleOrderId]);
       mockQuery.mockResolvedValueOnce({
         rows: [
           {
@@ -336,7 +366,9 @@ describe('M5 Real-Time SSE Order Tracking & Dynamic ETA', () => {
         ts: Date.UTC(2026, 11, 23, 17, 10, 0),
       });
 
+      expect(String(mockQuery.mock.calls[0]?.[0])).toContain('id = ANY($1::uuid[])');
       expect(String(mockQuery.mock.calls[0]?.[0])).toContain("status IN ('READY', 'PICKED_UP')");
+      expect(mockRemoveRiderActiveOrder).toHaveBeenCalledWith(RIDER_ID, staleOrderId);
       expect(received).toHaveLength(1);
       expect(received[0]).toMatchObject({
         event: 'rider_location',
@@ -353,7 +385,8 @@ describe('M5 Real-Time SSE Order Tracking & Dynamic ETA', () => {
       });
       expect(received[0]!.eta.eta_minutes).toBeGreaterThanOrEqual(1);
 
-      // No active orders (e.g. only DELIVERED orders exist) -> publishes nothing.
+      // No active orders (e.g. only DELIVERED orders exist) -> publishes nothing and prunes stale ID.
+      mockGetRiderActiveOrderIds.mockResolvedValueOnce([staleOrderId]);
       mockQuery.mockResolvedValueOnce({ rows: [] });
       await onRiderLocationUpdated(RIDER_ID, {
         lat: 28.65,

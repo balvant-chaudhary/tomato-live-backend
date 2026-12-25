@@ -7,16 +7,25 @@ import {
   type OrderResponse,
   type OrderRow,
 } from '../orders/orders.service.js';
-import { findNearestOnlineRiders } from '../riders/riders.geo.js';
+import {
+  addRiderActiveOrder,
+  findNearestOnlineRiders,
+} from '../riders/riders.geo.js';
 import { onOrderUpdated } from '../tracking/tracking.hooks.js';
+import {
+  selectBestDispatchCandidate,
+  type RiderBatchCandidateRow,
+} from './dispatch.batching.js';
 import {
   cancelExpireOfferJob,
   DEFAULT_OFFER_EXPIRY_DELAY_MS,
   enqueueDispatchOrder,
   enqueueExpireOffer,
 } from './dispatch.queue.js';
+import { calculateZoneSurge } from './dispatch.surge.js';
 
-const EXPANDING_RADII_KM = [5, 10, 20, 50] as const;
+const NORMAL_RADII_KM = [5, 10, 20, 50] as const;
+const SURGE_RADII_KM = [10, 20, 50] as const;
 const MAX_DISPATCH_ATTEMPTS = 12;
 const DISPATCH_RETRY_DELAY_MS = 5_000;
 const NEARBY_CANDIDATE_LIMIT = 50;
@@ -27,6 +36,8 @@ interface DispatchOrderRow {
   rider_id: string | null;
   pickup_lat: number | string;
   pickup_lng: number | string;
+  dropoff_lat: number | string;
+  dropoff_lng: number | string;
 }
 
 interface IdRow {
@@ -70,6 +81,9 @@ export interface DispatchOrderResult {
   dispatched: boolean;
   offerId?: string;
   riderId?: string;
+  batched?: boolean;
+  pairedOrderId?: string | null;
+  surgeMultiplier?: number;
   reason?:
     | 'order_not_found'
     | 'order_not_ready'
@@ -103,6 +117,9 @@ type AcceptOfferTxResult =
       offerId: string;
       order: OrderResponse;
       rider: { id: string; active_orders: number; capacity: number };
+      batched: boolean;
+      pairedOrderId: string | null;
+      surgeMultiplier: number;
     };
 
 function isUniqueViolation(err: unknown): boolean {
@@ -124,7 +141,7 @@ export async function processDispatchOrder(
 
   // (b) Load order and exit early unless READY and unassigned.
   const orderResult = await query<DispatchOrderRow>(
-    `SELECT id, status, rider_id, pickup_lat, pickup_lng
+    `SELECT id, status, rider_id, pickup_lat, pickup_lng, dropoff_lat, dropoff_lng
      FROM orders
      WHERE id = $1`,
     [orderId],
@@ -162,12 +179,25 @@ export async function processDispatchOrder(
   );
   const excludeRiderIds = triedResult.rows.map((row) => row.rider_id);
 
-  // (e) & (f) Search expanding radii and filter against Postgres capacity while preserving GEO distance order.
-  let selectedRiderId: string | null = null;
   const pickupLat = Number(order.pickup_lat);
   const pickupLng = Number(order.pickup_lng);
+  const dropoffLat = Number(order.dropoff_lat ?? order.pickup_lat);
+  const dropoffLng = Number(order.dropoff_lng ?? order.pickup_lng);
 
-  for (const radiusKm of EXPANDING_RADII_KM) {
+  let surgeMultiplier = 1.0;
+  try {
+    const surge = await calculateZoneSurge(pickupLat, pickupLng);
+    surgeMultiplier = surge.surge_multiplier;
+  } catch (err) {
+    console.warn(`[dispatch] Failed to compute zone surge for order ${orderId}:`, err);
+  }
+
+  const radiiKm = surgeMultiplier >= 1.5 ? SURGE_RADII_KM : NORMAL_RADII_KM;
+
+  // (e) & (f) Search expanding radii (wider start during surge), evaluate idle + 2-order batching eligibility.
+  let selected: ReturnType<typeof selectBestDispatchCandidate> = null;
+
+  for (const radiusKm of radiiKm) {
     const candidates = await findNearestOnlineRiders({
       lat: pickupLat,
       lng: pickupLng,
@@ -181,34 +211,49 @@ export async function processDispatchOrder(
     }
 
     const candidateIds = candidates.map((candidate) => candidate.riderId);
-    const eligibleResult = await query<IdRow>(
-      `SELECT id
-       FROM riders
-       WHERE id = ANY($1::uuid[]) AND active_orders < capacity`,
+    const eligibleResult = await query<RiderBatchCandidateRow>(
+      `SELECT DISTINCT ON (r.id)
+         r.id,
+         r.active_orders,
+         r.capacity,
+         o.id AS existing_order_id,
+         o.status AS existing_order_status,
+         o.pickup_lat AS existing_pickup_lat,
+         o.pickup_lng AS existing_pickup_lng,
+         o.dropoff_lat AS existing_dropoff_lat,
+         o.dropoff_lng AS existing_dropoff_lng
+       FROM riders r
+       LEFT JOIN orders o ON o.rider_id = r.id AND o.status = 'READY'
+       WHERE r.id = ANY($1::uuid[]) AND r.active_orders < r.capacity
+       ORDER BY r.id, o.ready_at ASC NULLS LAST, o.created_at ASC`,
       [candidateIds],
     );
 
-    const eligibleSet = new Set(eligibleResult.rows.map((row) => row.id));
-    for (const candidate of candidates) {
-      if (eligibleSet.has(candidate.riderId)) {
-        selectedRiderId = candidate.riderId;
-        break;
-      }
-    }
+    selected = selectBestDispatchCandidate({
+      candidates,
+      riderRows: eligibleResult.rows.map((row) => ({
+        ...row,
+        active_orders: row.active_orders ?? 0,
+        capacity: row.capacity ?? 2,
+      })),
+      newPickup: { lat: pickupLat, lng: pickupLng },
+      newDropoff: { lat: dropoffLat, lng: dropoffLng },
+      surgeMultiplier,
+    });
 
-    if (selectedRiderId !== null) {
+    if (selected !== null) {
       break;
     }
   }
 
   // (g) & (h) Create 30s PENDING offer and schedule delayed expiry job.
-  if (selectedRiderId !== null) {
+  if (selected !== null) {
     try {
       const insertResult = await query<CreatedOfferRow>(
         `INSERT INTO rider_offers (order_id, rider_id, status, expires_at)
          VALUES ($1, $2, 'PENDING', NOW() + INTERVAL '30 seconds')
          RETURNING id, expires_at`,
-        [orderId, selectedRiderId],
+        [orderId, selected.riderId],
       );
 
       const offer = insertResult.rows[0]!;
@@ -217,7 +262,10 @@ export async function processDispatchOrder(
       return {
         dispatched: true,
         offerId: offer.id,
-        riderId: selectedRiderId,
+        riderId: selected.riderId,
+        batched: selected.batched,
+        pairedOrderId: selected.pairedOrderId,
+        surgeMultiplier,
       };
     } catch (err) {
       if (isUniqueViolation(err)) {
@@ -237,6 +285,7 @@ export async function processDispatchOrder(
     dispatched: false,
     reason: 'no_eligible_rider',
     retried: shouldRetry,
+    surgeMultiplier,
   };
 }
 
@@ -254,8 +303,6 @@ export async function processExpireOffer(offerId: string): Promise<ExpireOfferRe
     return { expired: false };
   }
 
-  // Reset retry attempt to 1 while using offerId as a unique cascadeKey so the new
-  // cascade gets its own BullMQ jobId and still retries up to MAX_DISPATCH_ATTEMPTS.
   await enqueueDispatchOrder(expiredRow.order_id, 1, 0, offerId);
 
   return {
@@ -339,12 +386,35 @@ export async function acceptRiderOffer(
     if (!rider) {
       throw new AppError(404, 'RIDER_NOT_FOUND', 'Rider not found');
     }
-    if (Number(rider.active_orders) >= Number(rider.capacity)) {
+    const previousActiveOrders = Number(rider.active_orders);
+    if (previousActiveOrders >= Number(rider.capacity)) {
       throw new AppError(
         409,
         'RIDER_AT_CAPACITY',
         'Rider is already at maximum active order capacity',
       );
+    }
+
+    // Detect 2-order batching inside the locked transaction only when rider already holds an active order.
+    let pairedOrderId: string | null = null;
+    if (previousActiveOrders >= 1) {
+      const pairedResult = await client.query<IdRow>(
+        `SELECT id
+         FROM orders
+         WHERE rider_id = $1 AND status = 'READY' AND id <> $2
+         ORDER BY ready_at ASC NULLS LAST, created_at ASC
+         LIMIT 1`,
+        [riderId, offer.order_id],
+      );
+      pairedOrderId = pairedResult.rows[0]?.id ?? null;
+    }
+
+    let surgeMultiplier: number;
+    try {
+      const surge = await calculateZoneSurge(Number(order.pickup_lat), Number(order.pickup_lng));
+      surgeMultiplier = surge.surge_multiplier;
+    } catch {
+      surgeMultiplier = 1.0;
     }
 
     // (d) Atomically commit assignment, capacity increment, and audit event.
@@ -371,19 +441,21 @@ export async function acceptRiderOffer(
       [riderId],
     );
 
+    const metadata: Record<string, unknown> = {
+      event: 'rider_assigned',
+      offer_id: offerId,
+      rider_id: riderId,
+      surge_multiplier: surgeMultiplier,
+    };
+    if (pairedOrderId) {
+      metadata.batched = true;
+      metadata.paired_order_id = pairedOrderId;
+    }
+
     await client.query(
       `INSERT INTO order_events (order_id, from_status, to_status, actor_id, actor_role, metadata)
        VALUES ($1, 'READY', 'READY', $2, $3, $4::jsonb)`,
-      [
-        offer.order_id,
-        user.id,
-        user.role,
-        JSON.stringify({
-          event: 'rider_assigned',
-          offer_id: offerId,
-          rider_id: riderId,
-        }),
-      ],
+      [offer.order_id, user.id, user.role, JSON.stringify(metadata)],
     );
 
     const updatedOrder = updatedOrderResult.rows[0]!;
@@ -398,6 +470,9 @@ export async function acceptRiderOffer(
         active_orders: Number(updatedRider.active_orders),
         capacity: Number(updatedRider.capacity),
       },
+      batched: Boolean(pairedOrderId),
+      pairedOrderId,
+      surgeMultiplier,
     };
   });
 
@@ -411,6 +486,15 @@ export async function acceptRiderOffer(
   }
 
   try {
+    await addRiderActiveOrder(riderId, txResult.order.id);
+  } catch (err) {
+    console.error(
+      `[dispatch] Failed to track active order ${txResult.order.id} for rider ${riderId}:`,
+      err,
+    );
+  }
+
+  try {
     await cancelExpireOfferJob(offerId);
   } catch (err) {
     console.error(`[dispatch] Failed to cancel expire-offer job for ${offerId}:`, err);
@@ -420,6 +504,8 @@ export async function acceptRiderOffer(
     await onOrderUpdated(txResult.order.id, 'rider_assigned', {
       rider_id: riderId,
       offer_id: offerId,
+      surge_multiplier: txResult.surgeMultiplier,
+      ...(txResult.batched ? { batched: true, paired_order_id: txResult.pairedOrderId } : {}),
     });
   } catch (err) {
     console.error(`[dispatch] onOrderUpdated hook failed for order ${txResult.order.id}:`, err);

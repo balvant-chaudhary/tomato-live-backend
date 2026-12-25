@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { authenticate, requireRole } from '../../middleware/auth.js';
 import { AppError } from '../../middleware/errorHandler.js';
+import { rateLimit } from '../../middleware/rateLimit.js';
 import { validate } from '../../middleware/validate.js';
 import {
   createOrderSchema,
@@ -13,12 +14,19 @@ import { createOrder, getOrderById, transitionOrderStatus } from './orders.servi
 
 const MAX_IDEMPOTENCY_KEY_LENGTH = 255;
 
+const createOrderRateLimit = rateLimit({
+  keyPrefix: 'orders:create',
+  windowMs: 60_000,
+  max: 120,
+});
+
 export const ordersRouter = Router();
 
 ordersRouter.use(authenticate);
 
 ordersRouter.post(
   '/',
+  createOrderRateLimit,
   requireRole('customer', 'admin'),
   validate({ body: createOrderSchema }),
   async (req, res) => {
