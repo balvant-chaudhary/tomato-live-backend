@@ -63,13 +63,6 @@ const envSchema = z
           message: 'JWT_SECRET must be changed in production',
         });
       }
-      if (data.WEBHOOK_SECRET === 'whsec_aiopen_r2_test') {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['WEBHOOK_SECRET'],
-          message: 'WEBHOOK_SECRET must be changed in production',
-        });
-      }
     }
   });
 

@@ -11,6 +11,7 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc -p tsconfig.json && node --input-type=module -e \"import fs from 'node:fs'; fs.mkdirSync('dist/db', { recursive: true }); fs.copyFileSync('src/db/schema.sql', 'dist/db/schema.sql');\"",
     "start": "node dist/server.js",
+    "start:prod": "npm run db:migrate && npm start",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
