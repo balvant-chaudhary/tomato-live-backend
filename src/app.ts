@@ -62,6 +62,15 @@ export function createApp(): express.Express {
   });
   app.use('/docs', swaggerUi.serve, swaggerUi.setup(openApiDocument));
 
+  app.get('/', (_req, res) => {
+    res.status(200).json({
+      service: 'tomato-live-backend',
+      status: 'ok',
+      docs: '/docs',
+      health: '/health',
+    });
+  });
+
   app.use(notFoundHandler);
   app.use(errorHandler);
 
